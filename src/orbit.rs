@@ -59,9 +59,9 @@ impl Extension for CellExtension {
                 lua.create_function(move |_, value: Value| {
                     let cell = Cell::allocate(&cells, kind, value)?;
                     Ok(LuaCell {
-                        cells: Arc::clone(&cells),
                         execution: Arc::clone(&execution),
                         id: cell.id(),
+                        cell,
                     })
                 })?,
             )?;
@@ -71,12 +71,8 @@ impl Extension for CellExtension {
         module.set(
             "open",
             lua.create_function(move |_, id: String| {
-                Cell::open(&cells, &id)?;
-                Ok(LuaCell {
-                    cells: Arc::clone(&cells),
-                    execution: Arc::clone(&opening),
-                    id,
-                })
+                let cell = Cell::open(&cells, &id)?;
+                Ok(LuaCell { execution: Arc::clone(&opening), id, cell })
             })?,
         )?;
         // `claviron.cell(value)`: the cell's type is its first value's.
@@ -100,9 +96,9 @@ impl Extension for CellExtension {
                 };
                 let cell = Cell::allocate(&cells, kind, value)?;
                 Ok(LuaCell {
-                    cells: Arc::clone(&cells),
                     execution: Arc::clone(&execution),
-                    id: cell.id()
+                    id: cell.id(),
+                    cell,
                 })
             })?
         )?;
@@ -111,18 +107,20 @@ impl Extension for CellExtension {
     }
 }
 
-/// A cell as a script holds it: the id and nothing else. Every operation
-/// opens the cell by id, so a released cell fails as stale in every state
-/// that still holds it.
+/// A cell as a script holds it: its id and the cell this state opened for
+/// it. Opening checks the cell under the table's fleet-wide lock, so it
+/// happens once, where the handle is made; every operation after uses what
+/// was opened, and Lua's collector closes it with the handle. A released
+/// cell still fails as stale in every state that holds it.
 struct LuaCell {
-    cells: Arc<Cells>,
     execution: Arc<Execution>,
     id: String,
+    cell: Cell,
 }
 
 impl LuaCell {
-    fn cell(&self) -> mlua::Result<Cell> {
-        Cell::open(&self.cells, &self.id)
+    fn cell(&self) -> mlua::Result<&Cell> {
+        Ok(&self.cell)
     }
 }
 
@@ -144,7 +142,9 @@ impl UserData for LuaCell {
             this.cell()?.append(&text)
         });
         methods.add_method("version", |_, this, ()| this.cell()?.version());
-        methods.add_method("release", |_, this, ()| this.cell()?.release());
+        // Retires the cell everywhere; this handle is closed with the userdata.
+        methods
+            .add_method("release", |_, this, ()| this.cell.clone().release());
         // Parks the coroutine, not a thread of the host's: a blocking-pool
         // thread waits on the cell's change count until something writes it,
         // or until the execution is told to stop, which sets the word the
@@ -153,21 +153,16 @@ impl UserData for LuaCell {
         methods.add_async_method(
             "wait",
             |_, this: UserDataRef<LuaCell>, since: i64| {
-                let cells = Arc::clone(&this.cells);
                 let execution = Arc::clone(&this.execution);
-                let id = this.id.clone();
+                let cell = this.cell.clone();
                 async move {
-                    let wake_cells = Arc::clone(&cells);
-                    let wake_id = id.clone();
+                    let wake = cell.clone();
                     let _parked = execution.park(move || {
-                        if let Ok(cell) = Cell::open(&wake_cells, &wake_id) {
-                            let _ = cell.wake_waiters();
-                        }
+                        let _ = wake.wake_waiters();
                     });
                     let waiting = Arc::clone(&execution);
                     let outcome = tokio::task::spawn_blocking(move || {
-                        Cell::open(&cells, &id)?
-                            .wait_changed_until(since, waiting.interrupted())
+                        cell.wait_changed_until(since, waiting.interrupted())
                     })
                     .await
                     .map_err(|error| {
@@ -232,6 +227,7 @@ fn failure(error: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(format!("Orbital: {error}"))
 }
 
+#[derive(Clone)]
 enum Cell {
     Int(Orbital<i64>),
     Float(Orbital<f64>),
