@@ -7,9 +7,9 @@ mod webtransport;
 use std::sync::Arc;
 
 #[cfg(feature = "webtransport")]
-use claviron_http::ext::PathPrefix;
-#[cfg(feature = "webtransport")]
 use crate::backend::{declared, mounted_websocket_path};
+#[cfg(feature = "webtransport")]
+use claviron_http::ext::PathPrefix;
 
 pub use crate::backend::{LuaBackend, LuaRouteConfig, LuaSocketOriginPolicy};
 
@@ -124,7 +124,7 @@ pub fn register(
 /// Contribute Lua WebTransport endpoints to Edge's native session registry.
 #[cfg(feature = "webtransport")]
 fn register_webtransport(
-    state: &claviron_runtime::AppState,
+    state: &claviron_runtime::AppState
 ) -> claviron_runtime::registry::Result<()> {
     claviron_edge::register_routable(state, Arc::new(Sessions))
 }

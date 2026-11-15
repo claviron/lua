@@ -1,7 +1,10 @@
 //! Compile site directives for embedded Lua applications.
 
 mod config;
-#[cfg(any(feature = "websocket", all(feature = "edge", feature = "webtransport")))]
+#[cfg(any(
+    feature = "websocket",
+    all(feature = "edge", feature = "webtransport")
+))]
 pub(crate) mod origin;
 #[cfg(feature = "websocket")]
 mod websocket;
@@ -120,7 +123,10 @@ impl DispatchStep for LuaBackend {
     }
 }
 
-#[cfg(any(feature = "websocket", all(feature = "edge", feature = "webtransport")))]
+#[cfg(any(
+    feature = "websocket",
+    all(feature = "edge", feature = "webtransport")
+))]
 pub(crate) fn mounted_websocket_path(
     mount: Option<&claviron_http::ext::PathPrefix>,
     path: &claviron_http::ext::PathPrefix,
@@ -134,7 +140,7 @@ pub(crate) fn mounted_websocket_path(
 
 /// Install `lua:` route preparation in the site's registry.
 pub fn register(
-    registry: &claviron_pipeline::SiteRegistry,
+    registry: &claviron_pipeline::SiteRegistry
 ) -> claviron_runtime::registry::Result<()> {
     registry.register_backend(Arc::new(Factory))
 }
