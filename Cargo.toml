@@ -120,7 +120,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-mu
 resolver = "3"
 
 [workspace.package]
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/claviron/lua"
@@ -131,17 +131,17 @@ publish = true
 [workspace.dependencies]
 async-trait = "0.1"
 bytes = "1.11"
-claviron-app = { version = "0.2.1" }
-claviron-db = { version = "0.2.1", default-features = false }
-claviron-edge = { version = "0.2.1" }
-claviron-helpers = { version = "0.2.1" }
-claviron-http = { version = "0.2.1", features = ["server"] }
-claviron-logging = { version = "0.2.1" }
-claviron-orbit = { version = "0.2.1" }
-claviron-pipeline = { version = "0.2.1" }
-claviron-runtime = { version = "0.2.1" }
-claviron-tasks = { version = "0.2.1" }
-claviron-types = { version = "0.2.1", default-features = false }
+claviron-app = { version = "0.2.6" }
+claviron-db = { version = "0.2.6", default-features = false }
+claviron-edge = { version = "0.2.6" }
+claviron-helpers = { version = "0.2.6" }
+claviron-http = { version = "0.2.6", features = ["server"] }
+claviron-logging = { version = "0.2.6" }
+claviron-orbit = { version = "0.2.6" }
+claviron-pipeline = { version = "0.2.6" }
+claviron-runtime = { version = "0.2.6" }
+claviron-tasks = { version = "0.2.6" }
+claviron-types = { version = "0.2.6", default-features = false }
 fastwebsockets = "0.10"
 futures-util = "0.3"
 http = "1.4"
