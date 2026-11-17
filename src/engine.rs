@@ -19,7 +19,7 @@ pub enum Error {
 
 /// What a crate adds for Lua: a module scripts `require` by name.
 pub trait Extension: Send + Sync + 'static {
-    /// The name a script requires (`claviron.orbit.cell`).
+    /// The name a script requires (`claviron.orbit.orbital`).
     fn name(&self) -> &'static str;
 
     /// Build the module's table in `lua`, for the execution it belongs to.
@@ -29,8 +29,8 @@ pub trait Extension: Send + Sync + 'static {
         execution: &Arc<Execution>,
     ) -> mlua::Result<Table>;
 
-    /// Its name under the `claviron` global as well (`cell` for
-    /// `claviron.cell`), when it has one. The same module `require` returns,
+    /// Its name under the `claviron` global as well (`orbital` for
+    /// `claviron.orbital`), when it has one. The same module `require` returns,
     /// built on first use.
     fn global(&self) -> Option<&'static str> {
         None

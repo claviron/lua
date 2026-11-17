@@ -111,7 +111,7 @@ implementation feature as a separate application choice:
 | `lua` + `postgres`, `mysql` or `sqlite` | Query adapters using Claviron's configured database pools. |
 | `lua` + `log-pipeline` | Records to declared log channels. |
 
-Orbit extensions provide cells, streams, events, and invocations over the host's
+Orbit extensions provide Orbitals, streams, events, and invocations over the host's
 registered resources. Shared state belongs there, not in another script's Lua
 globals. Bounded event and invocation history is not a durable exactly-once queue.
 
@@ -212,10 +212,10 @@ or [Apache-2.0](https://github.com/claviron/claviron/blob/main/LICENSE-APACHE), 
 Bundled third-party Lua sources retain their own license notices.
 
 
-### Cell revision tokens
+### Waiting on an Orbital
 
-Cell `version()` and `wait()` return opaque integer tokens. Pass a token back
-unchanged; do not increment it or convert it through a float. Text cells retain
-all 64 revision bits in the language's signed 64-bit integer, so a valid token
-can be negative. Scalar cell tokens remain unsigned 32-bit counts represented
-as nonnegative integers; out-of-range scalar wait tokens are rejected.
+`orbital:wait(current)` parks until the value is no longer `current` and returns
+what it is then. Pass the value last seen, from `get()` or an earlier `wait()`.
+Writes made while parked are one wake, and a float is compared by its bits. An
+Orbital holds an integer, a float or a boolean; it is never released, so declare
+one for something that lasts rather than one per request.

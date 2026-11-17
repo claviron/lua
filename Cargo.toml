@@ -34,7 +34,7 @@ backend = ["app", "claviron-http/lua", "dep:claviron-pipeline"]
 edge = ["backend", "dep:claviron-edge", "dep:claviron-types"]
 # A host's configuration: `lua.yaml`'s search path, read at boot and reload.
 server = ["dep:async-trait", "dep:claviron-runtime", "dep:serde", "dep:serde_yaml"]
-# The fleet's shared state as Lua modules: `claviron.orbit.cell`, …
+# The fleet's shared state as Lua modules: `claviron.orbit.orbital`, …
 orbit = ["dep:claviron-orbit", "dep:claviron-app", "server"]
 # `claviron.log`: records to the log channels `logging.yaml` declares.
 log = ["dep:claviron-logging", "claviron-logging/pipeline"]
@@ -137,7 +137,7 @@ claviron-edge = { version = "0.2.6" }
 claviron-helpers = { version = "0.2.6" }
 claviron-http = { version = "0.2.6", features = ["server"] }
 claviron-logging = { version = "0.2.6" }
-claviron-orbit = { version = "0.2.6" }
+claviron-orbit = { version = "0.2.7" }
 claviron-pipeline = { version = "0.2.6" }
 claviron-runtime = { version = "0.2.6" }
 claviron-tasks = { version = "0.2.6" }

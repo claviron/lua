@@ -97,7 +97,7 @@ A script gets what Claviron gives it, and nothing of the host process:
 
 A crate that wants Lua to reach something registers an extension:
 
-- An extension has a module name (`claviron.orbit.cell`) and builds that
+- An extension has a module name (`claviron.orbit.orbital`) and builds that
   module's table in a state: functions, and userdata with metatables for the
   values it hands out.
 - Extensions are registered with the host once and installed into every state
@@ -120,45 +120,50 @@ Raw `Engine::new()` has no host identity unless its embedding composition
 explicitly supplies `ProcessExtension`. No sandbox capability is added there
 implicitly.
 
-## The first extension: Orbit cells
+## The first extension: Orbitals
 
-`claviron.orbit.cell` — a typed fleet cell as a Lua value, the counterpart of
-PHP's `Claviron\Orbital` and JavaScript's `claviron:orbit/cell`:
+`claviron.orbit.orbital` — a shared 64-bit value as a Lua value, the
+counterpart of PHP's `Claviron\Orbital`:
 
 ```lua
-local progress = claviron.cell(0)   -- an int cell: its type is its first value's
-local writer   = claviron.cell("")  -- a string cell; 0.5 makes a float, true a bool
+local progress = claviron.orbital(0)   -- an int: its type is its first value's
+local ratio    = claviron.orbital(0.5) -- a float; true makes a bool
 
 progress:add(1)                     -- the value after
 progress:set(10)
 local now = progress:get()
-local took, taken, after = progress:add_until(5, 100)   -- bounded claim
-writer:append("step done\n")
 
 local id = progress:id()                 -- crosses an event or a request by reference
-local same = claviron.cell.open(id)      -- another process, another thread, same cell
+local same = claviron.orbital.open(id)   -- another process, another thread, same value
 
-local seen = progress:version()
-progress:wait(seen)                 -- parks until the cell changes
+now = progress:wait(now)            -- parks until the value is no longer `now`
 ```
 
-- A cell is a handle, not a cache and not a counter. It has no string key: it
-  is an anonymous value whose identity is the id Orbit gives it, passed by
+- An Orbital is a handle, not a cache and not a counter. It has no string key:
+  it is an anonymous value whose identity is the id Orbit gives it, passed by
   reference. A counter is the keyed one (`claviron.counter(name)`), found by
   whoever names it.
 - Extensions may name themselves under the `claviron` global as well as by
-  module: `claviron.cell` is the same table `require "claviron.orbit.cell"`
-  returns, built on first use.
-- A cell starts with a value, and its type is that value's; there is no
-  untyped cell and no default type.
-- The userdata holds only the id. Every operation opens the cell by id, so a
-  released cell fails as stale in every state that still holds it.
-- Lua 5.5 integers are 64-bit: an int cell is a Lua integer, with none of the
-  string round trip JavaScript needs for `BigInt`.
-- Comparisons and `tostring` read the cell (`__lt`, `__le`, `__tostring`), so
+  module: `claviron.orbital` is the same table
+  `require "claviron.orbit.orbital"` returns, built on first use.
+- An Orbital starts with a value, and its type is that value's: an integer, a
+  float or a boolean. There is no untyped Orbital, no default type and no
+  string value.
+- Making one is a declaration. It takes a slot of the fleet's table for as long
+  as the table lives; nothing releases it, and dropping the handle changes
+  nothing. Declare one for something that lasts, not one per request.
+- The id is `<kind>:<slot>:<epoch>`, such as `i64:12:3`. It names the type, so
+  `open` decodes it once and opens that type. It is valid until the fleet's
+  table is reset, and then fails as stale.
+- Lua 5.5 integers are 64-bit: an int Orbital is a Lua integer, with none of
+  the string round trip JavaScript needs for `BigInt`. `add` wraps on overflow.
+  An unsigned (`u64`) id made elsewhere is refused.
+- `wait(current)` returns at once when the value already differs. Any number of
+  writes while parked are one wake, and a float is compared by its bits.
+- Comparisons and `tostring` read the value (`__lt`, `__le`, `__tostring`), so
   `progress > 3` compares values. Lua calls `__eq` only between two userdata,
-  so `==` compares two cells' values and is `false` against a plain value, as
-  for any userdata — `progress:get() == 3` is the spelling there. Arithmetic
+  so `==` compares two Orbitals' values and is `false` against a plain value,
+  as for any userdata — `progress:get() == 3` is the spelling there. Arithmetic
   metamethods are left out on purpose: `progress + 1` would read like an update
   and not be one.
 
@@ -375,8 +380,8 @@ A Lua script is also a task, beside `command:`, `php:` and `js:` in
 `claviron-tasks`: a `lua:` executor that runs a script in a sandboxed state
 with the host's extensions, on the task's schedule, dispatch and log routing.
 It is the smallest host there is — no request, no route — which makes it the
-natural first one: a task writes a cell, and a PHP or JavaScript application
-reads the same cell.
+natural first one: a task writes an Orbital, and a PHP or JavaScript
+application reads the same Orbital.
 
 ## Applications
 
@@ -468,7 +473,7 @@ return router
   Parallelism comes from worker processes.
 - **`concurrency` is a semaphore** in front of the state. With `1` a state runs
   one request at a time, as a JavaScript isolate or a PHP worker does. Above
-  it, a request that waits — on `fetch`, a cell, a stream, an event — lets
+  it, a request that waits — on `fetch`, an Orbital, a stream, an event — lets
   another run; coroutines switch only there, so a handler that computes holds
   its turn. Raising it is a decision for applications that wait.
 - A request takes an idle permit directly. `max_queued` bounds requests
@@ -490,7 +495,7 @@ return router
 - A reply is a table `{ status, headers, body }` or a string (`200`,
   `text/plain`). `body` is a string, or a function called for each piece
   until it returns `nil`: the head goes at once and the pieces follow, and
-  the function may wait between them — on `fetch`, a cell, a stream, an
+  the function may wait between them — on `fetch`, an Orbital, a stream, an
   event. How much of a reply is held before it is sent is the route's
   response `buffering`. The permit is held until the last piece; a client
   that leaves ends the reply before the next call, and an error cuts the

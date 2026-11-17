@@ -1,48 +1,47 @@
 //! The fleet's shared state as Lua modules.
 //!
-//! `claviron.orbit.cell` is the first: a typed fleet cell as a Lua value, the
-//! counterpart of PHP's `Claviron\Orbital` and JavaScript's
-//! `claviron:orbit/cell`.
+//! `claviron.orbit.orbital` is the first: a shared 64-bit value as a Lua
+//! value, the counterpart of PHP's `Claviron\Orbital`.
 //!
 //! ```lua
-//! local progress = claviron.cell(0)          -- an int cell: its type is 0's
+//! local progress = claviron.orbital(0)       -- an int: its type is 0's
 //! progress:add(1)
-//! local same = claviron.cell.open(progress:id())
-//! progress:wait(progress:version())
+//! local same = claviron.orbital.open(progress:id())
+//! local now = progress:wait(1)               -- parks until it is not 1
 //! ```
 //!
-//! A cell is a handle, not a copy: it holds the id, and every read and write
-//! goes to the fleet's shared memory.
+//! An Orbital is a handle, not a copy: every read and write goes to the
+//! fleet's shared memory. Making one is a declaration: it takes a slot of the
+//! fleet's table for as long as the table lives, and nothing gives it back.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use claviron_orbit::cell::{CellId, Claim, Orbital, Scalar, TextId};
-use claviron_orbit::{Cells, Text};
+use claviron_orbit::atomic::{Kind, Orbital, OrbitalId, Orbitals};
 use mlua::{
     Lua, MetaMethod, Table, UserData, UserDataMethods, UserDataRef, Value,
 };
 
 use crate::{Execution, Extension};
 
-/// `claviron.orbit.cell`, over the fleet's cell tables.
-pub struct CellExtension {
-    cells: Arc<Cells>,
+/// `claviron.orbit.orbital`, over the fleet's Orbitals table.
+pub struct OrbitalExtension {
+    orbitals: Arc<Orbitals>,
 }
 
-impl CellExtension {
-    pub fn new(cells: Arc<Cells>) -> Self {
-        Self { cells }
+impl OrbitalExtension {
+    pub fn new(orbitals: Arc<Orbitals>) -> Self {
+        Self { orbitals }
     }
 }
 
-impl Extension for CellExtension {
+impl Extension for OrbitalExtension {
     fn name(&self) -> &'static str {
-        "claviron.orbit.cell"
+        "claviron.orbit.orbital"
     }
 
     fn global(&self) -> Option<&'static str> {
-        Some("cell")
+        Some("orbital")
     }
 
     fn module(
@@ -51,32 +50,32 @@ impl Extension for CellExtension {
         execution: &Arc<Execution>,
     ) -> mlua::Result<Table> {
         let module = lua.create_table()?;
-        for kind in ["int", "float", "bool", "string"] {
-            let cells = Arc::clone(&self.cells);
+        for kind in ["int", "float", "bool"] {
+            let orbitals = Arc::clone(&self.orbitals);
             let execution = Arc::clone(execution);
             module.set(
                 kind,
                 lua.create_function(move |_, value: Value| {
-                    let cell = Cell::allocate(&cells, kind, value)?;
-                    Ok(LuaCell {
+                    Ok(LuaOrbital {
                         execution: Arc::clone(&execution),
-                        id: cell.id(),
-                        cell,
+                        shared: Shared::allocate(&orbitals, kind, value)?,
                     })
                 })?,
             )?;
         }
-        let cells = Arc::clone(&self.cells);
+        let orbitals = Arc::clone(&self.orbitals);
         let opening = Arc::clone(execution);
         module.set(
             "open",
             lua.create_function(move |_, id: String| {
-                let cell = Cell::open(&cells, &id)?;
-                Ok(LuaCell { execution: Arc::clone(&opening), id, cell })
+                Ok(LuaOrbital {
+                    execution: Arc::clone(&opening),
+                    shared: Shared::open(&orbitals, &id)?,
+                })
             })?,
         )?;
-        // `claviron.cell(value)`: the cell's type is its first value's.
-        let cells = Arc::clone(&self.cells);
+        // `claviron.orbital(value)`: the type is its first value's.
+        let orbitals = Arc::clone(&self.orbitals);
         let execution = Arc::clone(execution);
         let meta = lua.create_table()?;
         meta.set(
@@ -86,140 +85,123 @@ impl Extension for CellExtension {
                     Value::Integer(_) => "int",
                     Value::Number(_) => "float",
                     Value::Boolean(_) => "bool",
-                    Value::String(_) => "string",
                     Value::Nil => {
-                        return Err(failure("a cell starts with a value; its type is the value's"));
+                        return Err(failure(
+                            "an Orbital starts with a value; its type is the value's",
+                        ));
                     }
                     other => {
-                        return Err(failure(format!("a cell does not hold {}", other.type_name())));
+                        return Err(failure(format!(
+                            "an Orbital does not hold {}",
+                            other.type_name()
+                        )));
                     }
                 };
-                let cell = Cell::allocate(&cells, kind, value)?;
-                Ok(LuaCell {
+                Ok(LuaOrbital {
                     execution: Arc::clone(&execution),
-                    id: cell.id(),
-                    cell,
+                    shared: Shared::allocate(&orbitals, kind, value)?,
                 })
-            })?
+            })?,
         )?;
         module.set_metatable(Some(meta))?;
         Ok(module)
     }
 }
 
-/// A cell as a script holds it: its id and the cell this state opened for
-/// it. Opening checks the cell under the table's fleet-wide lock, so it
-/// happens once, where the handle is made; every operation after uses what
-/// was opened, and Lua's collector closes it with the handle. A released
-/// cell still fails as stale in every state that holds it.
-struct LuaCell {
+/// An Orbital as a script holds it: the handle this state made or opened.
+/// The id's kind and epoch are checked once, where the handle is made; every
+/// operation after is the atomic one. Lua's collector drops the handle, which
+/// changes nothing about the value.
+struct LuaOrbital {
     execution: Arc<Execution>,
-    id: String,
-    cell: Cell,
+    shared: Shared,
 }
 
-impl LuaCell {
-    fn cell(&self) -> mlua::Result<&Cell> {
-        Ok(&self.cell)
-    }
-}
-
-impl UserData for LuaCell {
+impl UserData for LuaOrbital {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("id", |_, this, ()| Ok(this.id.clone()));
-        methods.add_method("kind", |_, this, ()| Ok(this.cell()?.kind()));
-        methods.add_method("get", |lua, this, ()| this.cell()?.load(lua));
-        methods.add_method("set", |_, this, value: Value| {
-            this.cell()?.store(value)
-        });
-        methods.add_method("add", |lua, this, by: Value| {
-            this.cell()?.add(lua, by)
-        });
-        methods.add_method("add_until", |_, this, (by, limit): (i64, i64)| {
-            this.cell()?.add_until(by, limit)
-        });
-        methods.add_method("append", |_, this, text: String| {
-            this.cell()?.append(&text)
-        });
-        methods.add_method("version", |_, this, ()| this.cell()?.version());
-        // Retires the cell everywhere; this handle is closed with the userdata.
         methods
-            .add_method("release", |_, this, ()| this.cell.clone().release());
+            .add_method("id", |_, this, ()| Ok(this.shared.id().to_string()));
+        methods.add_method("kind", |_, this, ()| Ok(this.shared.kind()));
+        methods.add_method("get", |_, this, ()| Ok(this.shared.load()));
+        methods.add_method("set", |_, this, value: Value| {
+            this.shared.store(value)
+        });
+        methods.add_method("add", |_, this, by: Value| this.shared.add(by));
         // Parks the coroutine, not a thread of the host's: a blocking-pool
-        // thread waits on the cell's change count until something writes it,
-        // or until the execution is told to stop, which sets the word the
-        // wait also watches and then wakes the cell. Nothing here measures
-        // time.
+        // thread waits on the value until it is no longer `current`, or until
+        // the execution is told to stop, which sets the word the wait also
+        // watches and then notifies the value. Nothing here measures time.
         methods.add_async_method(
             "wait",
-            |_, this: UserDataRef<LuaCell>, since: i64| {
+            |_, this: UserDataRef<LuaOrbital>, current: Value| {
                 let execution = Arc::clone(&this.execution);
-                let cell = this.cell.clone();
+                let shared = this.shared.clone();
+                let current = shared.scalar(current);
                 async move {
-                    let wake = cell.clone();
-                    let _parked = execution.park(move || {
-                        let _ = wake.wake_waiters();
-                    });
+                    let current = current?;
+                    let wake = shared.clone();
+                    let _parked = execution.park(move || wake.notify());
                     let waiting = Arc::clone(&execution);
                     let outcome = tokio::task::spawn_blocking(move || {
-                        cell.wait_changed_until(since, waiting.interrupted())
+                        shared.wait_until(current, waiting.interrupted())
                     })
                     .await
                     .map_err(|error| {
                         failure(format!("wait interrupted: {error}"))
                     })??;
-                    outcome.ok_or_else(|| {
-                        failure("cell wait ended: this script is stopping")
+                    outcome.map(Scalar::value).ok_or_else(|| {
+                        failure("wait ended: this script is stopping")
                     })
                 }
             },
         );
-        // Comparisons and `tostring` read the cell. Arithmetic is left out:
-        // `cell + 1` would read like an update and not be one.
+        // Comparisons and `tostring` read the value. Arithmetic is left out:
+        // `orbital + 1` would read like an update and not be one.
         methods.add_meta_method(MetaMethod::ToString, |_, this, ()| {
-            Ok(match this.cell()?.load_text()? {
-                Some(text) => text,
-                None => this.id.clone(),
+            Ok(match this.shared.load() {
+                Value::Integer(value) => value.to_string(),
+                Value::Number(value) => value.to_string(),
+                Value::Boolean(value) => value.to_string(),
+                _ => this.shared.id().to_string(),
             })
         });
         // Lua calls `__eq` only between two userdata, so `==` compares two
-        // cells' values; against a plain value it is `false`, as it is for any
-        // userdata — `cell:get() == 3` is the spelling there.
+        // Orbitals' values; against a plain value it is `false`, as it is for
+        // any userdata — `orbital:get() == 3` is the spelling there.
         methods.add_meta_method(
             MetaMethod::Eq,
-            |lua, this, other: UserDataRef<LuaCell>| {
-                Ok(this.cell()?.load(lua)? == other.cell()?.load(lua)?)
+            |_, this, other: UserDataRef<LuaOrbital>| {
+                Ok(this.shared.load() == other.shared.load())
             },
         );
-        // `n > 3` is `3 < n` to Lua, so either side may be the cell.
+        // `n > 3` is `3 < n` to Lua, so either side may be the Orbital.
         methods.add_meta_function(
             MetaMethod::Lt,
-            |lua, (left, right): (Value, Value)| {
-                Ok(number(lua, left)? < number(lua, right)?)
+            |_, (left, right): (Value, Value)| {
+                Ok(number(left)? < number(right)?)
             },
         );
         methods.add_meta_function(
             MetaMethod::Le,
-            |lua, (left, right): (Value, Value)| {
-                Ok(number(lua, left)? <= number(lua, right)?)
+            |_, (left, right): (Value, Value)| {
+                Ok(number(left)? <= number(right)?)
             },
         );
     }
 }
 
-/// A side of a comparison as a number: a cell's value, or the plain value.
-fn number(
-    lua: &Lua,
-    value: Value,
-) -> mlua::Result<f64> {
+/// A side of a comparison as a number: an Orbital's value, or the plain value.
+fn number(value: Value) -> mlua::Result<f64> {
     let value = match value {
-        Value::UserData(cell) => cell.borrow::<LuaCell>()?.cell()?.load(lua)?,
+        Value::UserData(orbital) => {
+            orbital.borrow::<LuaOrbital>()?.shared.load()
+        }
         value => value,
     };
     match value {
         Value::Integer(value) => Ok(value as f64),
         Value::Number(value) => Ok(value),
-        _ => Err(failure("only an int or a float cell compares")),
+        _ => Err(failure("only an int or a float Orbital compares")),
     }
 }
 
@@ -227,61 +209,80 @@ fn failure(error: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(format!("Orbital: {error}"))
 }
 
+/// A value of one of the three types, outside any Lua state: what a wait
+/// carries to the blocking pool and back.
+#[derive(Clone, Copy)]
+enum Scalar {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+impl Scalar {
+    fn value(self) -> Value {
+        match self {
+            Self::Int(value) => Value::Integer(value),
+            Self::Float(value) => Value::Number(value),
+            Self::Bool(value) => Value::Boolean(value),
+        }
+    }
+}
+
+/// The typed handle. Lua integers are signed 64-bit, so there is no `u64`
+/// form here.
 #[derive(Clone)]
-enum Cell {
+enum Shared {
     Int(Orbital<i64>),
     Float(Orbital<f64>),
     Bool(Orbital<bool>),
-    Text(Text),
 }
 
-impl Cell {
+impl Shared {
     fn allocate(
-        cells: &Cells,
+        orbitals: &Orbitals,
         kind: &str,
         value: Value,
     ) -> mlua::Result<Self> {
-        Ok(match (kind, value) {
+        match (kind, value) {
             ("int", Value::Integer(value)) => {
-                Self::Int(cells.allocate(value).map_err(failure)?)
+                orbitals.allocate(value).map(Self::Int)
             }
             ("float", Value::Number(value)) => {
-                Self::Float(cells.allocate(value).map_err(failure)?)
+                orbitals.allocate(value).map(Self::Float)
             }
             ("float", Value::Integer(value)) => {
-                Self::Float(cells.allocate(value as f64).map_err(failure)?)
+                orbitals.allocate(value as f64).map(Self::Float)
             }
             ("bool", Value::Boolean(value)) => {
-                Self::Bool(cells.allocate(value).map_err(failure)?)
+                orbitals.allocate(value).map(Self::Bool)
             }
-            ("string", Value::String(value)) => Self::Text(
-                cells.allocate_text(&value.to_str()?).map_err(failure)?,
-            ),
             (kind, value) => {
                 return Err(failure(format!(
-                    "a {kind} cell does not take {}",
+                    "a {kind} Orbital does not take {}",
                     value.type_name()
                 )));
             }
-        })
+        }
+        .map_err(failure)
     }
 
+    /// The id says which type it names, so this is one decode and one open.
     fn open(
-        cells: &Cells,
+        orbitals: &Orbitals,
         id: &str,
     ) -> mlua::Result<Self> {
-        if id.starts_with("cell:") {
-            // The scalar id does not say which type; the slot does, and one
-            // open reads it.
-            let cell_id: CellId = id.parse().map_err(failure)?;
-            return Ok(match cells.open_scalar(cell_id).map_err(failure)? {
-                Scalar::Int(cell) => Self::Int(cell),
-                Scalar::Float(cell) => Self::Float(cell),
-                Scalar::Bool(cell) => Self::Bool(cell),
-            });
+        let id: OrbitalId = id.parse().map_err(failure)?;
+        match id.kind() {
+            Kind::I64 => orbitals.open(id).map(Self::Int),
+            Kind::F64 => orbitals.open(id).map(Self::Float),
+            Kind::Bool => orbitals.open(id).map(Self::Bool),
+            Kind::U64 => {
+                return Err(failure(format!(
+                    "{id} is unsigned; a Lua integer is signed 64-bit"
+                )));
+            }
         }
-        let text_id: TextId = id.parse().map_err(failure)?;
-        cells.open_text(text_id).map(Self::Text).map_err(failure)
+        .map_err(failure)
     }
 
     fn kind(&self) -> &'static str {
@@ -289,179 +290,119 @@ impl Cell {
             Self::Int(_) => "int",
             Self::Float(_) => "float",
             Self::Bool(_) => "bool",
-            Self::Text(_) => "string",
         }
     }
 
-    fn id(&self) -> String {
+    fn id(&self) -> OrbitalId {
         match self {
-            Self::Int(cell) => cell.id().to_string(),
-            Self::Float(cell) => cell.id().to_string(),
-            Self::Bool(cell) => cell.id().to_string(),
-            Self::Text(cell) => cell.id().to_string(),
+            Self::Int(orbital) => orbital.id(),
+            Self::Float(orbital) => orbital.id(),
+            Self::Bool(orbital) => orbital.id(),
         }
     }
 
-    fn load(
-        &self,
-        lua: &Lua,
-    ) -> mlua::Result<Value> {
-        Ok(match self {
-            Self::Int(cell) => Value::Integer(cell.load().map_err(failure)?),
-            Self::Float(cell) => Value::Number(cell.load().map_err(failure)?),
-            Self::Bool(cell) => Value::Boolean(cell.load().map_err(failure)?),
-            Self::Text(cell) => {
-                Value::String(lua.create_string(cell.load().map_err(failure)?)?)
-            }
-        })
+    fn load(&self) -> Value {
+        match self {
+            Self::Int(orbital) => Value::Integer(orbital.load()),
+            Self::Float(orbital) => Value::Number(orbital.load()),
+            Self::Bool(orbital) => Value::Boolean(orbital.load()),
+        }
     }
 
-    /// The value as `tostring` shows it; `None` never, kept total.
-    fn load_text(&self) -> mlua::Result<Option<String>> {
-        Ok(Some(match self {
-            Self::Int(cell) => cell.load().map_err(failure)?.to_string(),
-            Self::Float(cell) => cell.load().map_err(failure)?.to_string(),
-            Self::Bool(cell) => cell.load().map_err(failure)?.to_string(),
-            Self::Text(cell) => cell.load().map_err(failure)?,
-        }))
+    /// A Lua value as this Orbital's type; an integer is taken as a float
+    /// where a float is held, and nothing else is converted.
+    fn scalar(
+        &self,
+        value: Value,
+    ) -> mlua::Result<Scalar> {
+        match (self, value) {
+            (Self::Int(_), Value::Integer(value)) => Ok(Scalar::Int(value)),
+            (Self::Float(_), Value::Number(value)) => Ok(Scalar::Float(value)),
+            (Self::Float(_), Value::Integer(value)) => {
+                Ok(Scalar::Float(value as f64))
+            }
+            (Self::Bool(_), Value::Boolean(value)) => Ok(Scalar::Bool(value)),
+            (orbital, value) => Err(failure(format!(
+                "a {} Orbital does not take {}",
+                orbital.kind(),
+                value.type_name()
+            ))),
+        }
     }
 
     fn store(
         &self,
         value: Value,
     ) -> mlua::Result<()> {
-        match (self, value) {
-            (Self::Int(cell), Value::Integer(value)) => cell.store(value),
-            (Self::Float(cell), Value::Number(value)) => cell.store(value),
-            (Self::Float(cell), Value::Integer(value)) => {
-                cell.store(value as f64)
+        match (self, self.scalar(value)?) {
+            (Self::Int(orbital), Scalar::Int(value)) => orbital.store(value),
+            (Self::Float(orbital), Scalar::Float(value)) => {
+                orbital.store(value)
             }
-            (Self::Bool(cell), Value::Boolean(value)) => cell.store(value),
-            (Self::Text(cell), Value::String(value)) => {
-                cell.store(&value.to_str()?)
+            (Self::Bool(orbital), Scalar::Bool(value)) => orbital.store(value),
+            // `scalar` gives this Orbital's own type.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Atomic on the value; the value after comes back. An int wraps.
+    fn add(
+        &self,
+        by: Value,
+    ) -> mlua::Result<Value> {
+        match (self, by) {
+            (Self::Int(orbital), Value::Integer(by)) => {
+                Ok(Value::Integer(orbital.fetch_add(by).wrapping_add(by)))
             }
-            (cell, value) => {
+            (Self::Float(orbital), Value::Number(by)) => {
+                Ok(Value::Number(orbital.fetch_add(by) + by))
+            }
+            (Self::Float(orbital), Value::Integer(by)) => {
+                let by = by as f64;
+                Ok(Value::Number(orbital.fetch_add(by) + by))
+            }
+            (orbital, by) => Err(failure(format!(
+                "a {} Orbital does not add {}",
+                orbital.kind(),
+                by.type_name()
+            ))),
+        }
+    }
+
+    /// Park until the value is no longer `current`: `Some` is what it is
+    /// then, `None` is the interrupt.
+    fn wait_until(
+        &self,
+        current: Scalar,
+        interrupt: &AtomicBool,
+    ) -> mlua::Result<Option<Scalar>> {
+        match (self, current) {
+            (Self::Int(orbital), Scalar::Int(current)) => orbital
+                .wait_until(current, interrupt)
+                .map(|value| value.map(Scalar::Int)),
+            (Self::Float(orbital), Scalar::Float(current)) => orbital
+                .wait_until(current, interrupt)
+                .map(|value| value.map(Scalar::Float)),
+            (Self::Bool(orbital), Scalar::Bool(current)) => orbital
+                .wait_until(current, interrupt)
+                .map(|value| value.map(Scalar::Bool)),
+            (orbital, _) => {
                 return Err(failure(format!(
-                    "a {} cell does not take {}",
-                    cell.kind(),
-                    value.type_name()
+                    "a {} Orbital waits on its own type",
+                    orbital.kind()
                 )));
             }
         }
         .map_err(failure)
     }
 
-    /// Atomic on the cell; the value after comes back.
-    fn add(
-        &self,
-        lua: &Lua,
-        by: Value,
-    ) -> mlua::Result<Value> {
-        let _ = lua;
-        match (self, by) {
-            (Self::Int(cell), Value::Integer(by)) => {
-                cell.fetch_add(by).map(Value::Integer).map_err(failure)
-            }
-            (Self::Float(cell), Value::Number(by)) => {
-                cell.fetch_add(by).map(Value::Number).map_err(failure)
-            }
-            (Self::Float(cell), Value::Integer(by)) => {
-                cell.fetch_add(by as f64).map(Value::Number).map_err(failure)
-            }
-            (Self::Text(_), _) => {
-                Err(failure("a string cell has no arithmetic; use append()"))
-            }
-            (cell, by) => Err(failure(format!(
-                "a {} cell does not add {}",
-                cell.kind(),
-                by.type_name()
-            ))),
-        }
-    }
-
-    /// Take up to `by` while the value stays at or under `limit`, in one swap:
-    /// N callers racing this never pass the limit, which `add` followed by a
-    /// test cannot promise. `took` false is the whole answer.
-    fn add_until(
-        &self,
-        by: i64,
-        limit: i64,
-    ) -> mlua::Result<(bool, i64, i64)> {
-        let Self::Int(cell) = self else {
-            return Err(failure("only an int cell can be claimed from"));
-        };
-        Ok(match cell.add_until(by, limit).map_err(failure)? {
-            Claim::Took { taken, after } => (true, taken, after),
-            Claim::Exhausted => (false, 0, limit),
-        })
-    }
-
-    fn append(
-        &self,
-        text: &str,
-    ) -> mlua::Result<String> {
-        let Self::Text(cell) = self else {
-            return Err(failure("only a string cell can be appended to"));
-        };
-        cell.append(text).map_err(failure)?;
-        cell.load().map_err(failure)
-    }
-
-    fn version(&self) -> mlua::Result<i64> {
+    fn notify(&self) {
         match self {
-            Self::Int(cell) => cell.version().map(i64::from),
-            Self::Float(cell) => cell.version().map(i64::from),
-            Self::Bool(cell) => cell.version().map(i64::from),
-            // Lua's signed integer retains every bit of the opaque u64 token.
-            Self::Text(cell) => cell.version().map(|revision| revision as i64),
+            Self::Int(orbital) => orbital.notify(),
+            Self::Float(orbital) => orbital.notify(),
+            Self::Bool(orbital) => orbital.notify(),
         }
-        .map_err(failure)
-    }
-
-    fn wait_changed_until(
-        &self,
-        since: i64,
-        interrupt: &AtomicBool,
-    ) -> mlua::Result<Option<i64>> {
-        let scalar = || {
-            u32::try_from(since)
-                .map_err(|_| failure("wait takes a version from version()"))
-        };
-        match self {
-            Self::Int(cell) => cell
-                .wait_changed_until(scalar()?, interrupt)
-                .map(|revision| revision.map(i64::from)),
-            Self::Float(cell) => cell
-                .wait_changed_until(scalar()?, interrupt)
-                .map(|revision| revision.map(i64::from)),
-            Self::Bool(cell) => cell
-                .wait_changed_until(scalar()?, interrupt)
-                .map(|revision| revision.map(i64::from)),
-            Self::Text(cell) => cell
-                .wait_changed_until(since as u64, interrupt)
-                .map(|revision| revision.map(|revision| revision as i64)),
-        }
-        .map_err(failure)
-    }
-
-    fn wake_waiters(&self) -> mlua::Result<()> {
-        match self {
-            Self::Int(cell) => cell.wake_waiters(),
-            Self::Float(cell) => cell.wake_waiters(),
-            Self::Bool(cell) => cell.wake_waiters(),
-            Self::Text(cell) => cell.wake_waiters(),
-        }
-        .map_err(failure)
-    }
-
-    fn release(self) -> mlua::Result<()> {
-        match self {
-            Self::Int(cell) => cell.release(),
-            Self::Float(cell) => cell.release(),
-            Self::Bool(cell) => cell.release(),
-            Self::Text(cell) => cell.release(),
-        }
-        .map_err(failure)
     }
 }
 

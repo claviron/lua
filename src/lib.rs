@@ -49,7 +49,7 @@ pub mod websocket;
 pub mod webtransport;
 
 /// Register what a host's Lua needs, in order, each from its own module:
-/// the fleet's cells and streams, the applications `lua.yaml` declares, the
+/// the fleet's Orbitals and streams, the applications `lua.yaml` declares, the
 /// application events, the invocations, the search path and `lua:` tasks.
 /// With `edge`, also install the site's `lua:` route factory on Edge.
 /// Native session bindings are installed when `webtransport` is enabled.
@@ -57,7 +57,7 @@ pub mod webtransport;
 pub fn register(
     state: &claviron_runtime::AppState
 ) -> claviron_runtime::registry::Result<()> {
-    claviron_orbit::register_cells(state)?;
+    claviron_orbit::register_orbitals(state)?;
     claviron_orbit::register_streams(state)?;
     serve::register(state)?;
     events::register(state)?;

@@ -28,12 +28,13 @@ pub fn engine(
             state.run_mode(),
         )));
     #[cfg(feature = "orbit")]
-    if let Some(cells) = state
+    if let Some(orbitals) = state
         .registry_ref()
-        .resolve::<claviron_orbit::CellsProvider>()
+        .resolve::<claviron_orbit::OrbitalsProvider>()
         .and_then(|provider| provider.handle())
     {
-        engine = engine.with(Arc::new(crate::orbit::CellExtension::new(cells)));
+        engine = engine
+            .with(Arc::new(crate::orbit::OrbitalExtension::new(orbitals)));
     }
     #[cfg(feature = "orbit")]
     if let Some(streams) = state

@@ -4,7 +4,7 @@
 -- `claviron.*` completes and checks in the editor. Nothing here runs.
 
 ---@class claviron
----@field cell claviron.cell
+---@field orbital claviron.orbital
 ---@field stream claviron.stream
 ---@field events claviron.events
 ---@field invoke claviron.invoke
@@ -27,60 +27,61 @@ function claviron.getenv(key) end
 ---@field role 'master'|'worker'|'standalone'
 ---@field worker_id integer?  one-based worker slot; nil in master/standalone
 
--- Cells ----------------------------------------------------------------------
+-- Orbitals -------------------------------------------------------------------
 
----A fleet cell: a handle holding the cell's id; every read and write goes to
----the fleet's shared memory. Its type is its first value's.
----@class claviron.Cell
-local Cell = {}
+---A shared 64-bit value: a handle, every read and write of which goes to the
+---fleet's shared memory. Its type is its first value's.
+---
+---Making one is a declaration: it takes a slot of the fleet's table for as
+---long as the table lives. Nothing releases it, so declare one for something
+---that lasts, not one per request.
+---@class claviron.Orbital
+local Orbital = {}
 
----@return string id  crosses an event or an invocation by reference
-function Cell:id() end
+---@return string id  `<kind>:<slot>:<epoch>`; crosses an event or an invocation by reference
+function Orbital:id() end
 
----@return "int"|"float"|"bool"|"string"
-function Cell:kind() end
+---@return "int"|"float"|"bool"
+function Orbital:kind() end
 
----@return integer|number|boolean|string
-function Cell:get() end
+---@return integer|number|boolean
+function Orbital:get() end
 
----@param value integer|number|boolean|string
-function Cell:set(value) end
+---@param value integer|number|boolean
+function Orbital:set(value) end
 
----Atomic on the cell; the value after.
+---Atomic on the value; the value after. An int wraps on overflow.
 ---@param by integer|number
 ---@return integer|number
-function Cell:add(by) end
+function Orbital:add(by) end
 
----Take up to `by` while the value stays at or under `limit`, in one swap.
----@param by integer
----@param limit integer
----@return boolean took
----@return integer taken
----@return integer after
-function Cell:add_until(by, limit) end
+---Parks until the value is no longer `current` and returns what it is then;
+---at once when it already differs. Errors when the script is stopping. A float
+---is compared by its bits.
+---@param current integer|number|boolean  the value last seen
+---@return integer|number|boolean
+function Orbital:wait(current) end
 
----@param text string
----@return string after
-function Cell:append(text) end
+---@class claviron.orbital
+---@overload fun(value: integer|number|boolean): claviron.Orbital
+local orbital = {}
 
----@return integer
-function Cell:version() end
+---@param value integer
+---@return claviron.Orbital
+function orbital.int(value) end
 
----Parks until the cell changes from `version`; errors when the script is
----stopping.
----@param version integer
----@return integer changes
-function Cell:wait(version) end
+---@param value number
+---@return claviron.Orbital
+function orbital.float(value) end
 
-function Cell:release() end
+---@param value boolean
+---@return claviron.Orbital
+function orbital.bool(value) end
 
----@class claviron.cell
----@overload fun(value: integer|number|boolean|string): claviron.Cell
-local cell = {}
-
+---Open the value an id names. The id says which type it is.
 ---@param id string
----@return claviron.Cell
-function cell.open(id) end
+---@return claviron.Orbital
+function orbital.open(id) end
 
 -- Streams --------------------------------------------------------------------
 
