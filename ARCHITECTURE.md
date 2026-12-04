@@ -396,6 +396,10 @@ or unknown codes use the GUI's runtime default.
 Local and Link observations use the same description without changing request
 dispatch. The crate, feature and `claviron.*` module names remain unchanged.
 
+The `Lua` feature declares the application controller in every process and
+adds `LuaApplications` as a component. The master declares the applications,
+and each serving process loads its own states.
+
 Each application may declare `env_file` (one cwd-relative path or an ordered
 list) and inline `env`. Its execution owner prepares the detached Dotenw recipe:
 files and selected deployment variants, then inline overrides. `claviron.getenv`

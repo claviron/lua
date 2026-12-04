@@ -48,23 +48,46 @@ pub mod websocket;
 #[cfg(feature = "webtransport")]
 pub mod webtransport;
 
+/// Lua on an instance: the fleet's Orbitals and streams, the applications
+/// `lua.yaml` declares with their events and invocations, the search path and
+/// `lua:` tasks. With `edge`, the `lua:` route directive goes on the Edge, and
+/// with `webtransport` its native session endpoints; an instance without an
+/// Edge refuses the feature.
+#[cfg(all(feature = "app", feature = "orbit"))]
+pub struct Lua;
+
+#[cfg(all(feature = "app", feature = "orbit"))]
+impl claviron::Feature for Lua {
+    fn define(
+        lua: &mut claviron::Definition<'_>
+    ) -> claviron::registry::Result<()> {
+        let state = lua.undeclared();
+        register_fleet(state)?;
+        let service = serve::LuaApplications::new();
+        let controller = service.controller(state);
+        lua.application_runtime(controller)?.component(service)?;
+        register_support(state)?;
+        #[cfg(feature = "edge")]
+        lua.route_directive(backend::register)?;
+        #[cfg(all(feature = "edge", feature = "webtransport"))]
+        lua.routable(std::sync::Arc::new(edge::Sessions))?;
+        Ok(())
+    }
+}
+
 /// Register what a host's Lua needs, in order, each from its own module:
 /// the fleet's Orbitals and streams, the applications `lua.yaml` declares, the
 /// application events, the invocations, the search path and `lua:` tasks.
 /// With `edge`, also install the site's `lua:` route factory on Edge.
 /// Native session bindings are installed when `webtransport` is enabled.
+/// [`Lua`] is the same registration as a feature type.
 #[cfg(all(feature = "app", feature = "orbit"))]
 pub fn register(
     state: &claviron_runtime::AppState
 ) -> claviron_runtime::registry::Result<()> {
-    claviron_orbit::register_orbitals(state)?;
-    claviron_orbit::register_streams(state)?;
+    register_fleet(state)?;
     serve::register(state)?;
-    events::register(state)?;
-    claviron_orbit::register_invoke(state)?;
-    config::register(state)?;
-    #[cfg(feature = "tasks")]
-    task::register(state).map_err(claviron_runtime::registry::Error::msg)?;
+    register_support(state)?;
     #[cfg(feature = "edge")]
     if state
         .registry_ref()
@@ -73,6 +96,26 @@ pub fn register(
     {
         edge::register(state)?;
     }
+    Ok(())
+}
+
+#[cfg(all(feature = "app", feature = "orbit"))]
+fn register_fleet(
+    state: &claviron_runtime::AppState
+) -> claviron_runtime::registry::Result<()> {
+    claviron_orbit::register_orbitals(state)?;
+    claviron_orbit::register_streams(state)
+}
+
+#[cfg(all(feature = "app", feature = "orbit"))]
+fn register_support(
+    state: &claviron_runtime::AppState
+) -> claviron_runtime::registry::Result<()> {
+    events::register(state)?;
+    claviron_orbit::register_invoke(state)?;
+    config::register(state)?;
+    #[cfg(feature = "tasks")]
+    task::register(state).map_err(claviron_runtime::registry::Error::msg)?;
     Ok(())
 }
 

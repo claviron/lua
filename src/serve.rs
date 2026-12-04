@@ -68,6 +68,26 @@ pub struct LuaApplications {
 }
 
 impl LuaApplications {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            applications: RwLock::new(HashMap::new()),
+            retired: Mutex::new(Vec::new()),
+            running: AtomicBool::new(false),
+            environment_changed: tokio::sync::Notify::new(),
+            loading: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub(crate) fn controller(
+        self: &Arc<Self>,
+        state: &AppState,
+    ) -> Arc<dyn ApplicationController> {
+        Arc::new(LuaApplicationController {
+            state: state.clone(),
+            service: Arc::clone(self),
+        })
+    }
+
     pub fn is_declared(
         &self,
         name: &str,
@@ -556,20 +576,11 @@ pub fn register(state: &AppState) -> registry::Result<()> {
     if state.registry_ref().resolve::<LuaApplications>().is_some() {
         return Ok(());
     }
-    let service = Arc::new(LuaApplications {
-        applications: RwLock::new(HashMap::new()),
-        retired: Mutex::new(Vec::new()),
-        running: AtomicBool::new(false),
-        environment_changed: tokio::sync::Notify::new(),
-        loading: tokio::sync::Mutex::new(()),
-    });
+    let service = LuaApplications::new();
     if let Some(manager) = state.registry_ref().resolve::<ApplicationManager>()
     {
         manager
-            .add(Arc::new(LuaApplicationController {
-                state: state.clone(),
-                service: Arc::clone(&service),
-            }))
+            .add(service.controller(state))
             .map_err(|error| registry::Error::msg(error.to_string()))?;
     }
     state.registry_ref().register(service).map(|_| ())

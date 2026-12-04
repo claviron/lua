@@ -130,7 +130,7 @@ fn register_webtransport(
 }
 
 #[cfg(feature = "webtransport")]
-struct Sessions;
+pub(crate) struct Sessions;
 
 #[cfg(feature = "webtransport")]
 impl claviron_runtime::registry::Component<claviron_runtime::AppState>

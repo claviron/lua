@@ -31,17 +31,17 @@ test = false
 [features]
 default = []
 backend = ["app", "claviron-http/lua", "dep:claviron-pipeline"]
-edge = ["backend", "dep:claviron-edge", "dep:claviron-types"]
+edge = ["backend", "dep:claviron-edge", "dep:claviron-types", "claviron?/edge"]
 # A host's configuration: `lua.yaml`'s search path, read at boot and reload.
 server = ["dep:async-trait", "dep:claviron-runtime", "dep:serde", "dep:serde_yaml"]
 # The fleet's shared state as Lua modules: `claviron.orbit.orbital`, …
-orbit = ["dep:claviron-orbit", "dep:claviron-app", "server"]
+orbit = ["dep:claviron", "dep:claviron-orbit", "dep:claviron-app", "server"]
 # `claviron.log`: records to the log channels `logging.yaml` declares.
 log = ["dep:claviron-logging", "claviron-logging/pipeline"]
 # `claviron.fetch`: HTTP out, to the hosts `lua.yaml` allows.
 fetch = ["dep:reqwest", "server"]
 # Applications: `lua.yaml`'s `applications:`, loaded once per worker.
-app = ["server", "dep:bytes", "dep:claviron-app", "dep:claviron-helpers", "dep:claviron-http", "dep:http", "dep:http-body", "dep:http-body-util"]
+app = ["server", "claviron?/application", "dep:bytes", "dep:claviron-app", "dep:claviron-helpers", "dep:claviron-http", "dep:http", "dep:http-body", "dep:http-body-util"]
 # WebSockets for applications: `websocket:` on a `lua:` route, over an
 # HTTP/1.1 Upgrade or an HTTP/2 extended CONNECT.
 websocket = ["claviron-edge?/websocket", "claviron-http?/websocket", "app", "dep:fastwebsockets", "dep:hyper", "dep:hyper-util"]
@@ -58,6 +58,7 @@ tasks = ["dep:claviron-tasks", "server"]
 
 [dependencies]
 # ── Internal workspace crates ───────────────────────────────────────────
+claviron = { workspace = true, optional = true }
 claviron-app = { workspace = true, optional = true }
 claviron-edge = { workspace = true, optional = true }
 claviron-types = { workspace = true, optional = true }
@@ -120,7 +121,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-mu
 resolver = "3"
 
 [workspace.package]
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/claviron/lua"
@@ -131,6 +132,7 @@ publish = true
 [workspace.dependencies]
 async-trait = "0.1"
 bytes = "1.11"
+claviron = { version = "0.2.9", default-features = false, features = ["runtime"] }
 claviron-app = { version = "0.2.6" }
 claviron-db = { version = "0.2.6", default-features = false }
 claviron-edge = { version = "0.2.6" }
